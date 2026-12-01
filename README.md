@@ -16,7 +16,7 @@ scripts are in this repository; `RAAT-PROTOCOL.md` describes behaviour and cites
 | `tools/ll_decode.py` | reassembles the TCP streams of a capture and decodes the RAAT frames to JSON lines |
 | `tools/raatflector.c` | standalone LAN-to-VPN SOOD reflector server (`make raatflector`) for L3 VPNs like Tailscale |
 | `src/` | the endpoint in C: SOOD responder, manager JSON-RPC, per-device LL server, Lua 5.3 host for the Core's scripts with the `raat`/`buffer`/`stream`/`uv` surface, ALSA (default bit-perfect) and optional PipeWire backends, optional RAATflector client, and `libraat-endpoint.so`. `make`, `make RAATFLECTOR=1`, `make PIPEWIRE=0`, `make armhf`, `make test` |
-| `packaging/` | systemd units (system, PipeWire user mode, raatflector server), OpenRC init script and its conf.d |
+| `packaging/` | systemd units (system, PipeWire user mode, raatflector server), OpenRC init script and its conf.d, Arch Linux `PKGBUILD` in `packaging/arch/` |
 
 Status: running on the Gustard R26 against a real Core since 2026-11-24, in place of RoonBridge,
 first on Debian 12 (systemd) and now on Alpine (OpenRC). Verified there: discovery, and finding the
@@ -27,6 +27,43 @@ the channel-map silence lead-in. It uses 5.4 MB RSS and about 1.6% CPU, where Ro
 pause, resume, next track), with a bit-for-bit check of what the output plays (`src/tests/replay.py`,
 reads the captures from outside the repo). Still unseen: rates above 96 kHz, grouped zones (`sync`),
 gapless track ends.
+
+## Building on Arch Linux
+
+`packaging/arch/PKGBUILD` builds `raat-endpoint-git` from the `senpai` branch on GitHub (not from
+your checkout, so push local changes first). It builds with PipeWire and RAATflector client support,
+runs the unit tests in `check()`, and uses your `makepkg.conf` flags.
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/noas-slopware/raat-endpoint.git
+cd raat-endpoint/packaging/arch
+makepkg -si
+```
+
+The package puts `raat-endpoint` and `raatflector` in `/usr/bin`, `libraat-endpoint.so` and
+`raat_endpoint.h` in `/usr/lib` and `/usr/include`, and the units with `/usr/bin` paths:
+
+```sh
+# ALSA, bit-perfect, as root, state in /var/lib/raat-endpoint
+sudo systemctl enable --now raat-endpoint
+# or PipeWire, as your user (the user unit is also named raat-endpoint.service)
+systemctl --user enable --now raat-endpoint
+# RAATflector server: give it your VPN address, the Core's and a token first
+sudo systemctl edit raatflector
+sudo systemctl enable --now raatflector
+```
+
+The `raatflector` drop-in clears the shipped `ExecStart` and sets a new one:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/raatflector --bind <server-vpn-ip> --port 9004 --core-ip <core-vpn-ip> --token <secret>
+```
+
+To take over a RoonBridge zone, copy its identity into `/var/lib/raat-endpoint/Settings` as below
+before the first start.
 
 ## Installing in place of RoonBridge
 

@@ -1,0 +1,5 @@
+/src/
+/pkg/
+/raat-endpoint/
+*.pkg.tar.*
+*.log

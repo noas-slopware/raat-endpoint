@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Maintainer: Noa Himesaka <himesaka@noa.codes>
+
+pkgname=raat-endpoint-git
+_pkgname=raat-endpoint
+pkgver=0.1.0.r1.gf8d54bb
+pkgrel=1
+pkgdesc='Native RAAT (Roon Ready) audio endpoint, a small C replacement for RoonBridge'
+arch=('x86_64' 'aarch64')
+url='https://github.com/noas-slopware/raat-endpoint'
+# the endpoint is GPL; the vendored Lua 5.3.6 and cJSON are MIT
+license=('GPL-3.0-or-later' 'MIT')
+depends=('glibc' 'alsa-lib' 'libpipewire')
+makedepends=('git' 'pkgconf')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+source=("$_pkgname::git+$url.git#branch=senpai")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  git describe --long --tags | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
+build() {
+  cd "$_pkgname/src"
+  # the Makefile sets its own CFLAGS; makepkg's flags go in through OPT
+  # (LDFLAGS it already appends to)
+  make OPT="$CFLAGS $CPPFLAGS" PIPEWIRE=1 RAATFLECTOR=1
+}
+
+check() {
+  cd "$_pkgname/src"
+  # unit tests only: test_lib runs the endpoint on 127.0.0.1 with ephemeral
+  # ports and no multicast. replay.py needs captures that are not in the repo.
+  build/host/test_stream
+  build/host/test_lib
+}
+
+package() {
+  cd "$_pkgname"
+
+  install -Dm755 src/build/host/raat-endpoint -t "$pkgdir/usr/bin"
+  install -Dm755 src/build/host/raatflector -t "$pkgdir/usr/bin"
+  install -Dm755 src/build/host/libraat-endpoint.so -t "$pkgdir/usr/lib"
+  install -Dm644 src/raat_endpoint.h -t "$pkgdir/usr/include"
+
+  # system unit (ALSA, bit-perfect), raatflector server, PipeWire user unit
+  install -Dm644 packaging/raat-endpoint.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 packaging/raatflector.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 packaging/raat-endpoint-user.service \
+    "$pkgdir/usr/lib/systemd/user/raat-endpoint.service"
+  sed -i 's|/usr/local/bin/|/usr/bin/|' "$pkgdir"/usr/lib/systemd/{system,user}/*.service
+
+  # identity and settings of the system service live here
+  install -dm755 "$pkgdir/var/lib/raat-endpoint"
+
+  install -Dm644 README.md RAAT-PROTOCOL.md -t "$pkgdir/usr/share/doc/$_pkgname"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 src/third_party/cjson/LICENSE "$pkgdir/usr/share/licenses/$pkgname/cJSON-LICENSE"
+  # Lua 5.3.6 ships its notice at the end of lua.h
+  awk '/^\/\*{20}/ {f=1; next} f && /^\*{20}/ {exit} f {sub(/^\* ?/, ""); print}' \
+    src/third_party/lua-5.3.6/lua.h > "$pkgdir/usr/share/licenses/$pkgname/Lua-LICENSE"
+}
