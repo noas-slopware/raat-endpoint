@@ -6,6 +6,8 @@
 #   make lib                      build only libraat-endpoint.so
 #   make raatflector              build only the raatflector server binary
 #   make armhf                    static armhf build with Linaro 8.2, build/armhf/
+#   make static                   static build with the system compiler (meant for musl),
+#                                 ALSA only, build/static/; releases: packaging/build-static.sh
 #   make test                     unit + replay tests against the host build
 #   make test-armhf               the same test, armhf binary under qemu-arm
 
@@ -25,6 +27,16 @@ ARCHFLAGS := -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 EXTRA_CFLAGS := -I$(ALSA_PREFIX)/include
 LDFLAGS += -static
 LDLIBS := $(ALSA_PREFIX)/lib/libasound.a -lm -lpthread -lrt
+PICFLAGS :=
+else ifeq ($(TARGET),static)
+# PipeWire loads its plugins with dlopen, which a static binary cannot do
+PIPEWIRE := 0
+STRIP ?= strip
+ALSA_PREFIX ?= $(CURDIR)/build/static-deps
+ARCHFLAGS :=
+EXTRA_CFLAGS := -I$(ALSA_PREFIX)/include
+LDFLAGS += -static
+LDLIBS := $(ALSA_PREFIX)/lib/libasound.a -lm -lpthread
 PICFLAGS :=
 else
 PIPEWIRE ?= $(shell pkg-config --exists libpipewire-0.3 2>/dev/null && echo 1 || echo 0)
@@ -72,7 +84,7 @@ UNIT := $(BUILD)/test_stream
 LIB_UNIT := $(BUILD)/test_lib
 LIB_HOST := $(BUILD)/libhost
 
-ifeq ($(TARGET),armhf)
+ifneq ($(filter armhf static,$(TARGET)),)
 all: $(BIN) $(UNIT) $(RF_BIN)
 else
 all: $(BIN) $(LIB) $(UNIT) $(LIB_UNIT) $(LIB_HOST) $(RF_BIN)
@@ -91,7 +103,7 @@ $(BIN): $(MAIN_OBJ) $(LIB_OBJS)
 $(LIB): $(LIB_OBJS)
 	$(CC) -shared $(ARCHFLAGS) $(LDFLAGS) -Wl,-soname,libraat-endpoint.so -o $@ $(LIB_OBJS) $(LDLIBS)
 
-$(RF_BIN): ../tools/raatflector.c raatflector_proto.h
+$(RF_BIN): ../tools/raatflector.c raatflector_proto.h raat_endpoint.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 $(OPT) -g -Wall -Wextra -Wno-unused-parameter $(ARCHFLAGS) $(LDFLAGS) -I. -o $@ ../tools/raatflector.c
 
@@ -112,10 +124,16 @@ lib: $(LIB)
 raatflector: $(RF_BIN)
 
 build/armhf-deps/lib/libasound.a:
-	deps/build-alsa-armhf.sh $(TOOLCHAIN) $(CURDIR)/build/armhf-deps
+	deps/build-alsa-static.sh $(TOOLCHAIN) $(CURDIR)/build/armhf-deps
 
 armhf: build/armhf-deps/lib/libasound.a
 	$(MAKE) TARGET=armhf
+
+build/static-deps/lib/libasound.a:
+	ALSA_HOST=native deps/build-alsa-static.sh /usr/bin $(CURDIR)/build/static-deps
+
+static: build/static-deps/lib/libasound.a
+	$(MAKE) TARGET=static
 
 test: all
 	build/host/test_stream
@@ -132,6 +150,6 @@ test-armhf: armhf
 	python3 tests/replay.py --qemu qemu-arm build/armhf/raat-endpoint
 
 clean:
-	rm -rf build/host build/armhf build/asan
+	rm -rf build/host build/armhf build/static build/asan
 
-.PHONY: all lib raatflector armhf test test-armhf clean
+.PHONY: all lib raatflector armhf static test test-armhf clean

@@ -15,12 +15,12 @@ scripts are in this repository; `RAAT-PROTOCOL.md` describes behaviour and cites
 | `tools/r26cap.c` | tiny static pcap capture (AF_PACKET) for boxes without tcpdump: TCP to and from one peer, both directions |
 | `tools/ll_decode.py` | reassembles the TCP streams of a capture and decodes the RAAT frames to JSON lines |
 | `tools/raatflector.c` | standalone LAN-to-VPN SOOD reflector server (`make raatflector`) for L3 VPNs like Tailscale |
-| `src/` | the endpoint in C: SOOD responder, manager JSON-RPC, per-device LL server, Lua 5.3 host for the Core's scripts with the `raat`/`buffer`/`stream`/`uv` surface, ALSA (default bit-perfect) and optional PipeWire backends, optional RAATflector client, and `libraat-endpoint.so`. `make`, `make RAATFLECTOR=1`, `make PIPEWIRE=0`, `make armhf`, `make test` |
-| `packaging/` | systemd units (system, PipeWire user mode, raatflector server), OpenRC init script and its conf.d, Arch Linux `PKGBUILD` in `packaging/arch/` |
+| `src/` | the endpoint in C: SOOD responder, manager JSON-RPC, per-device LL server, Lua 5.3 host for the Core's scripts with the `raat`/`buffer`/`stream`/`uv` surface, ALSA (default bit-perfect) and optional PipeWire backends, optional RAATflector client, and `libraat-endpoint.so`. `make`, `make RAATFLECTOR=1`, `make PIPEWIRE=0`, `make static`, `make armhf`, `make test` |
+| `packaging/` | systemd units (system, PipeWire user mode, raatflector server), OpenRC init script and its conf.d, Arch Linux `PKGBUILD` in `packaging/arch/`, and the script that builds the release tarballs |
 
 Status: running on the Gustard R26 against a real Core since 2026-11-24, in place of RoonBridge,
 first on Debian 12 (systemd) and now on Alpine (OpenRC). Verified there: discovery, and finding the
-Core again after a reboot (SOOD announce with backoff until a Core connects); bit-perfect playback at
+Core again after the endpoint reboots; bit-perfect playback at
 96 kHz (S32_LE on the DAC); pause and resume; MQA-flagged streams accepted as RoonBridge accepts them;
 the channel-map silence lead-in. It uses 5.4 MB RSS and about 1.6% CPU, where RoonBridge took about
 96 MB. It also passes a replay of the captured handshake and of a 44.1 kHz playback capture (play, seek,
@@ -28,11 +28,33 @@ pause, resume, next track), with a bit-for-bit check of what the output plays (`
 reads the captures from outside the repo). Still unseen: rates above 96 kHz, grouped zones (`sync`),
 gapless track ends.
 
+When the Core restarts, the endpoint finds it again without being restarted itself. While no Core is
+connected it announces itself at growing intervals for 34 minutes, and it starts over when a Core asks
+for it. `src/tests/test_core_restart.py` runs this against a fake Core in private network namespaces: a
+clean stop, a host that vanishes and returns with another MAC or address, lost queries, RAATflector,
+and the shared library.
+
+## Static binaries
+
+The [releases](https://github.com/noas-slopware/raat-endpoint/releases) have static `raat-endpoint` and
+`raatflector` binaries that need nothing from the distribution:
+
+| Tarball | Runs on |
+|---|---|
+| `linux-x86_64` | any 64-bit x86 |
+| `linux-aarch64` | any 64-bit ARM |
+| `linux-armhf` | 32-bit ARM with NEON and VFPv4 (Cortex-A7 or newer) |
+
+They have the ALSA backend and the RAATflector client. They have no PipeWire backend: PipeWire loads its
+plugins at run time, which a static binary cannot do. For PipeWire, build from source or use the Arch
+package. The armhf binary takes the RAATflector server as an IP address, not as a host name.
+`packaging/build-static.sh` builds the tarballs.
+
 ## Building on Arch Linux
 
 `packaging/arch/PKGBUILD` builds `raat-endpoint-git` from the `senpai` branch on GitHub (not from
 your checkout, so push local changes first). It builds with PipeWire and RAATflector client support,
-runs the unit tests in `check()`, and uses your `makepkg.conf` flags.
+runs the tests in `check()`, and uses your `makepkg.conf` flags.
 
 ```sh
 sudo pacman -S --needed base-devel git
@@ -137,6 +159,10 @@ raat-endpoint --pipewire --raatflector <server-vpn-ip>:9004 --raatflector-token 
 ```
 
 Omit `--core-ip` if remote clients already have a subnet route to the Core's LAN IP.
+
+The server also repeats the clients' announces on the Core's LAN, so a client is found again when the
+Core or the server has restarted. That needs 1.0.0 on both ends; older versions still work together
+with newer ones, without it.
 
 ## Shared library (`libraat-endpoint.so`)
 

@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../src/raat_endpoint.h" /* RAAT_ENDPOINT_VERSION */
 #include "../src/raatflector_proto.h"
 
 #define SOOD_GROUP "239.255.90.90"
@@ -464,6 +465,7 @@ static void usage(void)
 		"      --no-multicast      do not join 239.255.90.90 (tests)\n"
 		"      --core-ip IP        IPv4 address clients reply to (e.g. Core Tailscale IP)\n"
 		"      --token SECRET      require shared token from clients\n"
+		"      --version           print the version and exit\n"
 		"  -v                      verbose logging\n"
 		"  -q                      warnings and errors only\n");
 }
@@ -474,7 +476,7 @@ int main(int argc, char **argv)
 	int port = RAATFLECTOR_DEFAULT_PORT, sood_port = SOOD_DEFAULT_PORT;
 	bool no_mcast = false;
 
-	enum { O_SBIND = 256, O_SPORT, O_NOMCAST, O_COREIP, O_TOKEN };
+	enum { O_SBIND = 256, O_SPORT, O_NOMCAST, O_COREIP, O_TOKEN, O_VERSION };
 	static const struct option lo[] = {
 		{ "bind", required_argument, 0, 'b' },
 		{ "port", required_argument, 0, 'p' },
@@ -483,6 +485,7 @@ int main(int argc, char **argv)
 		{ "no-multicast", no_argument, 0, O_NOMCAST },
 		{ "core-ip", required_argument, 0, O_COREIP },
 		{ "token", required_argument, 0, O_TOKEN },
+		{ "version", no_argument, 0, O_VERSION },
 		{ "help", no_argument, 0, 'h' },
 		{ 0, 0, 0, 0 }
 	};
@@ -496,6 +499,7 @@ int main(int argc, char **argv)
 		case O_NOMCAST: no_mcast = true; break;
 		case O_COREIP: core_ip = optarg; break;
 		case O_TOKEN: g_token = optarg; break;
+		case O_VERSION: puts("raatflector " RAAT_ENDPOINT_VERSION); return 0;
 		case 'v': log_level = 2; break;
 		case 'q': log_level = 0; break;
 		default: usage(); return c == 'h' ? 0 : 2;

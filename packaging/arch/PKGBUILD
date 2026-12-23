@@ -3,7 +3,7 @@
 
 pkgname=raat-endpoint-git
 _pkgname=raat-endpoint
-pkgver=0.1.0.r1.gf8d54bb
+pkgver=1.0.0.r0
 pkgrel=1
 pkgdesc='Native RAAT (Roon Ready) audio endpoint, a small C replacement for RoonBridge'
 arch=('x86_64' 'aarch64')
@@ -12,6 +12,7 @@ url='https://github.com/noas-slopware/raat-endpoint'
 license=('GPL-3.0-or-later' 'MIT')
 depends=('glibc' 'alsa-lib' 'libpipewire')
 makedepends=('git' 'pkgconf')
+checkdepends=('python' 'iproute2')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 source=("$_pkgname::git+$url.git#branch=senpai")
@@ -31,10 +32,14 @@ build() {
 
 check() {
   cd "$_pkgname/src"
-  # unit tests only: test_lib runs the endpoint on 127.0.0.1 with ephemeral
-  # ports and no multicast. replay.py needs captures that are not in the repo.
+  # test_lib and test_manager.py run the endpoint on 127.0.0.1 with ephemeral
+  # ports and no multicast; test_core_restart.py uses private network namespaces
+  # and skips itself where there are none. replay.py needs captures that are not
+  # in the repo.
   build/host/test_stream
   build/host/test_lib
+  python tests/test_manager.py build/host/raat-endpoint
+  python tests/test_core_restart.py build/host
 }
 
 package() {

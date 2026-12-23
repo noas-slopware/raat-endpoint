@@ -1,6 +1,7 @@
 #!/bin/sh
-# Cross-build a minimal static alsa-lib for armhf (pcm + ctl, hw plugin only).
-# usage: build-alsa-armhf.sh <toolchain-bin-dir> <out-prefix> [tarball-dir]
+# Build a minimal static alsa-lib (pcm + ctl, hw plugin only).
+# usage: build-alsa-static.sh <toolchain-bin-dir> <out-prefix> [tarball-dir]
+# Cross-builds for armhf; with ALSA_HOST=native it uses the system compiler.
 # The tarball is fetched from alsa-project.org unless already present in tarball-dir,
 # and checked against the pinned sha256 below.
 set -eu
@@ -29,13 +30,18 @@ cd "$WORK/alsa-lib-$ALSA_VER"
 
 PATH=$TCBIN:$PATH
 export PATH
-./configure --host=arm-linux-gnueabihf --prefix="$PREFIX" \
+if [ "${ALSA_HOST:-}" = native ]; then
+	HOSTARG= ARCH=
+else
+	HOSTARG=--host=arm-linux-gnueabihf ARCH="-march=armv7-a -mfpu=neon -mfloat-abi=hard"
+fi
+./configure $HOSTARG --prefix="$PREFIX" \
 	--enable-static --disable-shared \
 	--disable-python --disable-ucm --disable-topology --disable-alisp \
 	--disable-seq --disable-rawmidi --disable-hwdep --disable-mixer \
 	--disable-aload --disable-old-symbols --without-debug \
 	--with-libdl=no --with-pcm-plugins=hw --with-ctl-plugins=hw \
-	CFLAGS="-O2 -march=armv7-a -mfpu=neon -mfloat-abi=hard" >configure.log 2>&1 \
+	CFLAGS="-O2 $ARCH" >configure.log 2>&1 \
 	|| { tail -40 configure.log; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; exit 1; }
 make install >install.log 2>&1 || { tail -40 install.log; exit 1; }

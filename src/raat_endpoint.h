@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define RAAT_ENDPOINT_VERSION "1.0.0"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

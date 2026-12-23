@@ -39,6 +39,7 @@ static void usage(void)
 		"      --lua-mem-mb N         Lua heap limit per session (default 24)\n"
 		"      --dump-lua-api         print the Lua API surface and exit\n"
 		"  -v                         more logging (twice for script trace)\n"
+		"      --version              print the version and exit\n"
 		"  -q                         warnings and errors only\n");
 }
 
@@ -101,7 +102,7 @@ int main(int argc, char **argv)
 
 	enum {
 		O_SOOD_PORT = 256, O_NO_SOOD, O_NO_MCAST, O_FIXTURE, O_VENDOR, O_MODEL,
-		O_RAATV, O_ABUF, O_SMAX, O_LMEM, O_DUMP, O_SINK, O_PW, O_RF, O_RFTOK
+		O_RAATV, O_ABUF, O_SMAX, O_LMEM, O_DUMP, O_SINK, O_PW, O_RF, O_RFTOK, O_VERSION
 	};
 	static const struct option lo[] = {
 		{ "data-dir", required_argument, 0, 'd' },
@@ -123,6 +124,7 @@ int main(int argc, char **argv)
 		{ "lua-mem-mb", required_argument, 0, O_LMEM },
 		{ "dump-lua-api", no_argument, 0, O_DUMP },
 		{ "null-sink", required_argument, 0, O_SINK },
+		{ "version", no_argument, 0, O_VERSION },
 		{ "help", no_argument, 0, 'h' },
 		{ 0, 0, 0, 0 }
 	};
@@ -148,6 +150,7 @@ int main(int argc, char **argv)
 		case O_LMEM: cfg.lua_mem_limit = (size_t)atoi(optarg) << 20; break;
 		case O_DUMP: dump = true; break;
 		case O_SINK: cfg.null_sink_dir = optarg; break;
+		case O_VERSION: puts("raat-endpoint " RAAT_ENDPOINT_VERSION); return 0;
 		case 'v': verbose++; break;
 		case 'q': cfg.log_level = RAAT_LOG_WARN; break;
 		default: usage(); return c == 'h' ? 0 : 2;
