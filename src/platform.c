@@ -189,7 +189,7 @@ static void fixture_formats(pdev_t *d, const cJSON *sf)
 				continue;
 			for (char *c = e + off; *c;) {
 				int ch = (int)strtol(c, &c, 10);
-				if (bits == 16 || bits == 24 || bits == 32)
+				if (bits == 1 || bits == 16 || bits == 24 || bits == 32)
 					add_fmt(d, rate, bits, ch);
 				if (*c == '|')
 					c++;
@@ -204,7 +204,7 @@ static void fixture_formats(pdev_t *d, const cJSON *sf)
 			int rate = cJSON_GetObjectItem(f, "sample_rate")->valueint;
 			int bits = cJSON_GetObjectItem(f, "bits_per_sample")->valueint;
 			int ch = cJSON_GetObjectItem(f, "channels")->valueint;
-			if (bits == 16 || bits == 24 || bits == 32)
+			if (bits == 1 || bits == 16 || bits == 24 || bits == 32)
 				add_fmt(d, rate, bits, ch);
 		}
 	}

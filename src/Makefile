@@ -119,6 +119,7 @@ armhf: build/armhf-deps/lib/libasound.a
 test: all
 	build/host/test_stream
 	build/host/test_lib
+	python3 tests/test_manager.py build/host/raat-endpoint
 ifeq ($(RAATFLECTOR),1)
 	python3 tests/test_raatflector.py build/host/raat-endpoint build/host/raatflector
 endif

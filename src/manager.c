@@ -443,10 +443,22 @@ static void req_get_config(llconn_t *c, uint32_t rid, const cJSON *r)
 	cJSON_AddStringToObject(j, "status", "Success");
 	cJSON_AddItemToObject(j, "config", cJSON_Duplicate(d->config, 1));
 	cJSON_AddItemToObject(j, "device_info", device_json(d));
-	/* TODO(capture of a get_device_config exchange, e.g. opening the device
-	 * settings in Roon): the config_info settings-UI schema is unknown
-	 * (spec 5.2, 12), so none is offered. */
-	cJSON_AddObjectToObject(j, "config_info");
+	/* config_info: the device's capabilities for Roon's Device Setup. The
+	 * Core's RaatServerAudioDevice.Setup reads config_info.supported_formats
+	 * with no null check (ComputeSupportedFormats, GetDefaultConfig), so an
+	 * empty object throws a NullReferenceException in the Core and Device
+	 * Setup never opens. Every format the device can do is listed, DSD rates
+	 * included: the Core derives the DSD strategy choices from them. */
+	cJSON *ci = cJSON_AddObjectToObject(j, "config_info");
+	cJSON *sf = cJSON_AddArrayToObject(ci, "supported_formats");
+	for (int i = 0; i < d->pd.nfmts; i++) {
+		cJSON *f = cJSON_CreateObject();
+		cJSON_AddStringToObject(f, "sample_type", d->pd.fmts[i].bits == 1 ? "dsd" : "pcm");
+		cJSON_AddNumberToObject(f, "sample_rate", d->pd.fmts[i].rate);
+		cJSON_AddNumberToObject(f, "bits_per_sample", d->pd.fmts[i].bits);
+		cJSON_AddNumberToObject(f, "channels", d->pd.fmts[i].channels);
+		cJSON_AddItemToArray(sf, f);
+	}
 	send_json(c, rid, true, j);
 }
 

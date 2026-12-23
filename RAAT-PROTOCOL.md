@@ -286,8 +286,8 @@ by `RAAT__wrap_get_discovery_data` (line 2736) and contains:
 The values of `type` and the `device_id` format both come from the platform layer's
 device struct. They are **[not verified]**: `type` is presumably `"alsa"`, and `device_id`
 is derived from the ALSA card or USB identity (`FUN_001c7ce0`, around line 14940). The
-shape of `config_info` (`RAAT__manager_platform_device_get_config_info`) was not traced.
-See section 12.
+native side of `config_info` (`RAAT__manager_platform_device_get_config_info`) was not traced;
+what the Core reads from it is in section 15.
 
 ### 5.3 Device server and identity [verified]
 
@@ -817,8 +817,8 @@ endpoint to Core), taken while a track plays, seeks, pauses and changes format:
   (static trace not done).
 - **Version checks.** How strictly the Core checks `vendor`, `model` and `version`
   (`"N/A"` in RoonBridge) and `protocol_version`.
-- **The `config_info` schema and the full `config` keys** in
-  `get_device_config`/`set_device_config`. The observed `config` holds only `unique_id`,
+- **The full `config` keys** in `get_device_config`/`set_device_config`, and whatever
+  `config_info` carries besides `supported_formats` (section 15). The observed `config` holds only `unique_id`,
   `external_config`, `output` and `volume`.
 - **The `usb_id` field.** It appears in the 1.1.38 `<device>` object but was not found in
   the 1.1.48 builder.
@@ -1555,3 +1555,9 @@ Native endpoint on the Gustard R26 in place of RoonBridge, same Core, driven thr
   `mqa_core`). RoonBridge accepts `none`, `mqa` and `mqa_core` and plays the samples unchanged. Refusing
   makes the Core retry `setup` five times within ~0.2 s and then stop the zone.
 - **Network blip.** A 5 s link drop keeps the Core's TCP connections; nothing reconnects.
+- **Device Setup.** Opening a zone's Device Setup sends `get_device_config`, and the Core reads
+  `config_info.supported_formats` from the reply without a null check
+  (`RaatServerAudioDevice.Setup`, `ComputeSupportedFormats` and `GetDefaultConfig`). With an empty
+  `config_info` that throws in the Core and the page never opens. The list has one
+  `{"sample_type","sample_rate","bits_per_sample","channels"}` object per format; `sample_type` is
+  `pcm` or `dsd` (1 bit), and the DSD strategies offered come from the DSD entries.
