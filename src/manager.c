@@ -27,6 +27,12 @@ typedef struct sub {
 	struct sub *next;
 } sub_t;
 
+/* One per open manager connection. */
+typedef struct mconn {
+	llconn_t *c;
+	struct mconn *next;
+} mconn_t;
+
 static struct {
 	char data_dir[1024];
 	char bind_addr[64];
@@ -36,11 +42,12 @@ static struct {
 	io_watch_t lw;
 	mdev_t *devs;
 	sub_t *subs;
+	mconn_t *conns;
 	int watch_fd;
 	io_watch_t ww;
 	ltimer_t debounce;
 	bool refresh_queued;
-} M;
+} M = { .watch_fd = -1, .lw.fd = -1, .ww.fd = -1 };
 
 const char *manager_raat_version(void) { return M.raat_version; }
 const char *manager_unique_id(void) { return M.unique_id; }
@@ -555,6 +562,17 @@ static void mgr_close(llconn_t *c)
 			s->conn = NULL;
 		pp = &s->next;
 	}
+	mconn_t *mc = ll_ud(c);
+	for (mconn_t **pp = &M.conns; *pp; pp = &(*pp)->next)
+		if (*pp == mc) {
+			*pp = mc->next;
+			break;
+		}
+	free(mc);
+	/* A Core that restarts closes its connection, or stops answering and runs
+	 * into the keepalive timeout. Either way it comes back knowing nothing. */
+	if (!M.conns)
+		sood_core_connected(false);
 }
 
 static const struct llconn_ops mgr_ops = { mgr_frame, mgr_close };
@@ -569,8 +587,15 @@ static void mgr_accept(io_watch_t *w, uint32_t ev)
 				LOGW("[manager] accept: %s", strerror(errno));
 			return;
 		}
-		if (ll_new(fd, &mgr_ops, NULL, "manager"))
-			sood_core_connected(); /* found: no more announcing needed */
+		mconn_t *mc = xcalloc(1, sizeof *mc);
+		mc->c = ll_new(fd, &mgr_ops, mc, "manager");
+		if (!mc->c) {
+			free(mc);
+			continue;
+		}
+		mc->next = M.conns;
+		M.conns = mc;
+		sood_core_connected(true);
 	}
 }
 
@@ -623,6 +648,14 @@ void manager_shutdown(void)
 		if (s->conn)
 			send_status(s->conn, s->rid, true, "Canceled");
 		sub_free(s);
+	}
+	/* Close the connections too: inside a host process nobody else does, and the
+	 * Core would talk to a dead one until its keepalive timeout. mgr_close runs
+	 * from the pending tasks. */
+	while (M.conns) {
+		mconn_t *mc = M.conns;
+		M.conns = mc->next;
+		ll_close(mc->c, "shutting down");
 	}
 	while (M.devs) {
 		mdev_t *d = M.devs;

@@ -17,6 +17,9 @@ enum {
 	RF_MSG_SOOD_QUERY = 0x10,
 	RF_MSG_PING       = 0x11,
 	RF_MSG_PONG       = 0x12,
+	/* client -> server: the client's SOOD announce, for the server to repeat on
+	 * the Core's LAN. Servers before 1.0.0 ignore it. */
+	RF_MSG_ANNOUNCE   = 0x13,
 };
 
 #define RF_FLAG_OVERRIDE_ADDR 0x01

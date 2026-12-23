@@ -2,8 +2,9 @@
 /* raatflector: LAN-to-VPN SOOD reflector server.
  * Listens for Roon Core SOOD queries on LAN multicast (239.255.90.90:9003) and
  * forwards them over TCP to one or more remote raat-endpoint clients connected
- * over an L3 VPN (e.g. Tailscale). Audio, clock, and control connections stay
- * direct peer-to-peer over the VPN; nothing leaves LAN/VPN. */
+ * over an L3 VPN (e.g. Tailscale), and repeats the clients' announces on the
+ * LAN. Audio, clock, and control connections stay direct peer-to-peer over the
+ * VPN; nothing leaves LAN/VPN. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -46,6 +47,7 @@ typedef struct {
 	int fd;
 	bool authed;
 	char peer[64];
+	struct in_addr ip;
 	int64_t last_seen_ms;
 	uint8_t rx[RX_CAP];
 	size_t rx_n;
@@ -60,6 +62,7 @@ static struct in_addr g_core_override;
 static bool g_have_override;
 static struct in_addr g_last_core;
 static bool g_have_last_core;
+static bool g_multicast;
 
 static int64_t now_ms(void)
 {
@@ -163,6 +166,64 @@ static bool client_send(client_t *c, uint8_t type, const uint8_t *payload, size_
 	return true;
 }
 
+static bool sood_parse(const uint8_t *p, size_t n, char *tid_out, size_t tid_cap, bool *announce);
+
+static size_t put_kv(uint8_t *p, size_t off, const char *k, const char *v)
+{
+	size_t kl = strlen(k), vl = strlen(v);
+	p[off++] = (uint8_t)kl;
+	memcpy(p + off, k, kl);
+	off += kl;
+	rf_put_be16(p + off, (uint16_t)vl);
+	memcpy(p + off + 2, v, vl);
+	return off + 2 + vl;
+}
+
+/*
+ * A client announces itself: repeat it on every LAN interface, with the
+ * client's address in _replyaddr, which the Core takes as the sender (its own
+ * convention for packets passed on by another process). A Core that asked while
+ * this server or the link was down learns of the client this way. It is not
+ * left to the client to send this to the Core's UDP 9003 directly: when both
+ * run on one host they share that port, the kernel gives a unicast packet to
+ * only one of them, and that may be us.
+ */
+static void relay_announce(client_t *c, const uint8_t *p, size_t n)
+{
+	uint8_t out[2048];
+	bool announce;
+	char ip[INET_ADDRSTRLEN];
+	if (!g_multicast || n > sizeof out - 64 || !sood_parse(p, n, NULL, 0, &announce) || !announce)
+		return;
+	inet_ntop(AF_INET, &c->ip, ip, sizeof ip);
+	memcpy(out, p, n);
+	n = put_kv(out, n, "_replyaddr", ip);
+	n = put_kv(out, n, "_replyport", "9003");
+
+	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(SOOD_DEFAULT_PORT) };
+	struct ifaddrs *ifa, *i;
+	if (getifaddrs(&ifa) < 0)
+		return;
+	for (i = ifa; i; i = i->ifa_next) {
+		if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
+		    !(i->ifa_flags & IFF_MULTICAST) || (i->ifa_flags & IFF_LOOPBACK))
+			continue;
+		struct in_addr ifaddr = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+		inet_pton(AF_INET, SOOD_GROUP, &to.sin_addr);
+		bool sent = setsockopt(sood_fd, IPPROTO_IP, IP_MULTICAST_IF, &ifaddr, sizeof ifaddr) == 0 &&
+			    sendto(sood_fd, out, n, 0, (struct sockaddr *)&to, sizeof to) >= 0;
+		if ((i->ifa_flags & IFF_BROADCAST) && i->ifa_broadaddr) {
+			to.sin_addr = ((struct sockaddr_in *)i->ifa_broadaddr)->sin_addr;
+			sent |= sendto(sood_fd, out, n, 0, (struct sockaddr *)&to, sizeof to) >= 0;
+		}
+		if (sent)
+			LOGD("announced client %s on %s", ip, i->ifa_name);
+		else
+			LOGD("announce on %s: %s", i->ifa_name, strerror(errno));
+	}
+	freeifaddrs(ifa);
+}
+
 static void client_handle_frame(client_t *c, uint8_t type, const uint8_t *p, size_t len)
 {
 	c->last_seen_ms = now_ms();
@@ -207,6 +268,8 @@ static void client_handle_frame(client_t *c, uint8_t type, const uint8_t *p, siz
 	}
 	if (type == RF_MSG_PING)
 		client_send(c, RF_MSG_PONG, NULL, 0);
+	else if (type == RF_MSG_ANNOUNCE)
+		relay_announce(c, p, len);
 }
 
 static void client_io(client_t *c, uint32_t ev)
@@ -266,10 +329,11 @@ static void client_io(client_t *c, uint32_t ev)
 	}
 }
 
-/* Returns true if pkt is a Core SOOD 'Q' query for RAAT_SERVICE_ID (and not an
- * endpoint's own announce, which carries tcp_port). Extracts _tid into tid_out. */
-static bool is_core_raat_query(const uint8_t *p, size_t n, char *tid_out, size_t tid_cap)
+/* Returns true if pkt is a SOOD 'Q' for RAAT_SERVICE_ID: a Core's query, or an
+ * endpoint's own announce, which carries tcp_port. Extracts _tid into tid_out. */
+static bool sood_parse(const uint8_t *p, size_t n, char *tid_out, size_t tid_cap, bool *announce)
 {
+	*announce = false;
 	if (tid_cap)
 		tid_out[0] = 0;
 	if (n < 6 || memcmp(p, "SOOD", 4) || p[4] != 2 || p[5] != 'Q')
@@ -292,7 +356,7 @@ static bool is_core_raat_query(const uint8_t *p, size_t n, char *tid_out, size_t
 		const char *v = (const char *)p + off;
 		off += vl;
 		if (kl == 8 && !memcmp(k, "tcp_port", 8))
-			return false; /* endpoint announce, not a Core query */
+			*announce = true;
 		if (kl == 4 && !memcmp(k, "_tid", 4) && !null && vl < tid_cap) {
 			memcpy(tid_out, v, vl);
 			tid_out[vl] = 0;
@@ -314,7 +378,8 @@ static void handle_sood(void)
 		if (n < 0)
 			return;
 		char tid[64];
-		if (!is_core_raat_query(buf, (size_t)n, tid, sizeof tid))
+		bool announce;
+		if (!sood_parse(buf, (size_t)n, tid, sizeof tid, &announce) || announce)
 			continue;
 		if (seen_tid(tid))
 			continue;
@@ -374,6 +439,7 @@ static void handle_accept(void)
 		memset(c, 0, sizeof *c);
 		c->fd = fd;
 		c->last_seen_ms = now_ms();
+		c->ip = sa.sin_addr;
 		char ip[INET_ADDRSTRLEN];
 		inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
 		snprintf(c->peer, sizeof c->peer, "%s:%d", ip, ntohs(sa.sin_port));
@@ -471,6 +537,8 @@ int main(int argc, char **argv)
 	getsockname(sood_fd, (struct sockaddr *)&ssa, &sl);
 	sood_port = ntohs(ssa.sin_port);
 	if (!no_mcast) {
+		g_multicast = true;
+		setsockopt(sood_fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
 		join_multicast_all(sood_fd);
 		nl_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
 		struct sockaddr_nl snl = { .nl_family = AF_NETLINK, .nl_groups = RTMGRP_IPV4_IFADDR };

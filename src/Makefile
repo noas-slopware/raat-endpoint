@@ -70,18 +70,19 @@ LIB := $(BUILD)/libraat-endpoint.so
 RF_BIN := $(BUILD)/raatflector
 UNIT := $(BUILD)/test_stream
 LIB_UNIT := $(BUILD)/test_lib
+LIB_HOST := $(BUILD)/libhost
 
 ifeq ($(TARGET),armhf)
 all: $(BIN) $(UNIT) $(RF_BIN)
 else
-all: $(BIN) $(LIB) $(UNIT) $(LIB_UNIT) $(RF_BIN)
+all: $(BIN) $(LIB) $(UNIT) $(LIB_UNIT) $(LIB_HOST) $(RF_BIN)
 endif
 
 $(UNIT): tests/test_stream.c $(BUILD)/stream.o $(BUILD)/util.o $(BUILD)/third_party/cjson/cJSON.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(LIB_UNIT): tests/test_lib.c $(LIB) raat_endpoint.h
-	$(CC) -std=c11 $(OPT) -g -Wall -Wextra -I. -o $@ tests/test_lib.c -L$(BUILD) -lraat-endpoint -Wl,-rpath,'$$ORIGIN'
+$(LIB_UNIT) $(LIB_HOST): $(BUILD)/%: tests/%.c $(LIB) raat_endpoint.h
+	$(CC) -std=c11 $(OPT) -g -Wall -Wextra -I. -o $@ $< -L$(BUILD) -lraat-endpoint -Wl,-rpath,'$$ORIGIN'
 
 $(BIN): $(MAIN_OBJ) $(LIB_OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(MAIN_OBJ) $(LIB_OBJS) $(LDLIBS)
@@ -120,6 +121,7 @@ test: all
 	build/host/test_stream
 	build/host/test_lib
 	python3 tests/test_manager.py build/host/raat-endpoint
+	python3 tests/test_core_restart.py $(if $(filter 1,$(RAATFLECTOR)),,--no-raatflector) build/host
 ifeq ($(RAATFLECTOR),1)
 	python3 tests/test_raatflector.py build/host/raat-endpoint build/host/raatflector
 endif

@@ -32,6 +32,8 @@ static struct {
 	int backoff_ms;
 	bool connecting;
 	bool authed;
+	bool heard; /* anything from the server since the last ping */
+	struct in_addr core; /* the Core as the server last named it, 0 = unknown */
 
 	uint8_t rx[RF_RX_CAP];
 	size_t rx_n;
@@ -89,11 +91,38 @@ static void send_hello(void)
 	queue_frame(RF_MSG_HELLO, buf, 3 + tlen);
 }
 
+/* A server that vanished without closing the connection (host reboot, VPN gone)
+ * answers no ping; without this the link would look fine for many minutes while
+ * every query of the Core is missed. */
 static void ping_cb(ltimer_t *t)
 {
 	(void)t;
-	if (R.authed)
-		queue_frame(RF_MSG_PING, NULL, 0);
+	if (!R.heard) {
+		LOGW("[raatflector] no answer from %s:%d, reconnecting", R.host, R.port);
+		drop_conn();
+		schedule_reconnect();
+		return;
+	}
+	R.heard = false;
+	queue_frame(RF_MSG_PING, NULL, 0);
+}
+
+bool raatflector_active(void)
+{
+	return R.active && R.authed;
+}
+
+/* Through the server, which repeats it on the Core's LAN and so reaches any
+ * Core there, and straight to the Core as well when its address is known (the
+ * only way a server before 1.0.0 leaves). The Core drops the second copy by
+ * its _tid. */
+void raatflector_announce(const uint8_t *pkt, size_t len)
+{
+	if (!raatflector_active())
+		return;
+	queue_frame(RF_MSG_ANNOUNCE, pkt, len);
+	if (R.core.s_addr)
+		sood_send_unicast(pkt, len, R.core);
 }
 
 static void handle_frame(uint8_t type, const uint8_t *p, size_t len)
@@ -103,13 +132,10 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t len)
 		R.backoff_ms = 1000;
 		LOGI("[raatflector] connected to %s:%d", R.host, R.port);
 		loop_timer_start(&R.ping_t, 30000, 30000);
-		if (len >= 7) {
-			struct sockaddr_in core = { .sin_family = AF_INET };
-			memcpy(&core.sin_addr.s_addr, p, 4);
-			core.sin_port = htons(rf_get_be16(p + 4));
-			if (core.sin_addr.s_addr != 0)
-				sood_announce_unicast(&core);
-		}
+		R.core.s_addr = 0;
+		if (len >= 7)
+			memcpy(&R.core.s_addr, p, 4);
+		sood_link_up();
 	} else if (type == RF_MSG_HELLO_ERR) {
 		LOGE("[raatflector] server rejected handshake: %.*s", (int)len, (const char *)p);
 		drop_conn();
@@ -120,6 +146,7 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t len)
 		struct sockaddr_in core = { .sin_family = AF_INET };
 		memcpy(&core.sin_addr.s_addr, p, 4);
 		core.sin_port = htons(rf_get_be16(p + 4));
+		R.core = core.sin_addr;
 		uint8_t flags = p[6];
 		sood_inject_query(p + 7, len - 7, &core, (flags & RF_FLAG_OVERRIDE_ADDR) != 0);
 	} else if (type == RF_MSG_PING) {
@@ -190,6 +217,7 @@ static void rf_io(io_watch_t *w, uint32_t ev)
 				return;
 			}
 			R.rx_n += (size_t)n;
+			R.heard = true;
 			while (R.rx_n >= RAATFLECTOR_HDR_LEN) {
 				uint32_t plen = rf_get_be32(R.rx);
 				uint8_t type = R.rx[4];
@@ -255,6 +283,10 @@ static void start_connect(void)
 	int one = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+	/* give up on a silent host after 15 s instead of two minutes: the retry
+	 * then finds it soon after it is back */
+	int syn = 3;
+	setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &syn, sizeof syn);
 
 	rc = connect(fd, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);

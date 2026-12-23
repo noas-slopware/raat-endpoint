@@ -201,8 +201,8 @@ one is `RAAT__discovery_*` (`native/libraatmanager.c:17025-18342`).
   Manager bits may set `disable_multiple_responses` (`RAAT__manager_set_bits`, line 2245).
 - Unsolicited announces also exist (`[raatmanager] announcing`, `RAAT__discovery_broadcast`).
   The managed helper sends its dictionary through `Connection.SendMessage`, which builds a
-  `Q` packet (`RoonBridgeHelperServer.cs:137-169`, `Connection.cs:276`). Whether the
-  native manager's announce is also a `Q` was **[not verified]**.
+  `Q` packet (`RoonBridgeHelperServer.cs:137-169`, `Connection.cs:276`). The
+  native manager's announce is a `Q` as well (section 15).
 - **Internet discovery is separate.** `ServiceManager.Registration.AddOrUpdateDevice/Service`
   (`RAATServerApp.cs:319-335`) does not use the LAN. It POSTs to
   `https://discovery.roonlabs.net/register`
@@ -822,8 +822,6 @@ endpoint to Core), taken while a track plays, seeks, pauses and changes format:
   `external_config`, `output` and `volume`.
 - **The `usb_id` field.** It appears in the 1.1.38 `<device>` object but was not found in
   the 1.1.48 builder.
-- **Whether the native manager's unsolicited announce is a `Q` packet.** This also needs
-  a capture of SOOD traffic, which this one lacks.
 - **The internet-discovery `AuthProvider`** used by RAATServer. This does not matter for
   LAN operation.
 - **ARM builds** (`pointer_size`, rate limits). Not checked.
@@ -1545,6 +1543,20 @@ Native endpoint on the Gustard R26 in place of RoonBridge, same Core, driven thr
   `protocol_version`, `raat_version`, `tcp_port`; `vendor`/`model` are absent when unset. The Core
   answers with a burst of `R` packets and connects to `tcp_port`. Without the announce, a Core that saw
   the endpoint vanish without closing its connections never comes back: it stops querying.
+- **Core restart** (from the decompiled server, reproduced with `src/tests/fakecore.py`). A Core that
+  starts knows no RAAT server. `RaatServerDiscovery.Start` sends its query at once and again 5 s
+  later, to the group, to each subnet's broadcast address and to every address in the ARP table, and
+  then not again until the network changes or someone asks for a refresh. If both queries or the
+  answers to them are lost, only the endpoint's announce can introduce it. Answers do get lost: they
+  are unicast, and when the Core's address comes back with another MAC, the endpoint's neighbour
+  cache keeps sending them to the old one for longer than those 5 s. A server that was found is
+  retried 500 ms after its connection drops, and dropped from the list after five failed attempts.
+  So the endpoint announces from the moment it has no manager connection until it has one again
+  (`src/sood.c`). RoonBridge announces only at its start and on interface changes.
+- **UDP 9003 is shared.** Several programs on one host bind it with `SO_REUSEADDR`. Multicast and
+  broadcast reach all of them, a unicast packet only one. The Core's own answer to that is to
+  multicast the packet again with the sender in `_replyaddr` and `_replyport`, which it takes over the
+  packet's source address. `raatflector` passes its clients' announces on in the same form.
 - **Identity.** The Core keys the enabled device on `unique_id` *and* `machine_id`. With RoonBridge's
   `unique_id` but a different `machine_id` it sends `enumerate_devices` and never `enable_device`.
   RoonBridge's `machine_id` comes from `$ROON_ID_DIR` or `$HOME/.rmembid`, else the DMI product UUID

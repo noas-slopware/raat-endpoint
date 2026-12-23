@@ -2,6 +2,7 @@
 #include "sood.h"
 #include "ll.h"
 #include "loop.h"
+#include "raatflector.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -27,6 +28,7 @@ static struct {
 	int burst_left;
 	int port;
 	bool multicast;
+	bool core_connected;
 	char *keys[MAX_KV], *vals[MAX_KV];
 	int nkv;
 	struct {
@@ -88,13 +90,32 @@ static size_t put_kv(uint8_t *p, size_t off, size_t cap, const char *k, const ch
 	return off + vl;
 }
 
+/*
+ * When to announce. A Core that starts knows no endpoint: it sends its query
+ * at start and 5 s later and is silent from then on, so an endpoint that both
+ * queries (or our answers) missed can only be found through its announce.
+ * Hence a round of announces whenever something may have changed and no Core
+ * is connected: an address appears (start, link up, DHCP), the last Core's
+ * connection is gone, a Core asked for us, the RAATflector link is up.
+ * One packet is not enough: the Core may still be starting, or hold our old
+ * MAC in its neighbour cache and answer into the void for several seconds.
+ * The gaps double, so a Core that was away for t is reached within another t,
+ * and the round ends when a Core connects or after 34 minutes. One-shot timers
+ * only, and none outside a round.
+ */
+static const int burst_gap_ms[] = { 1000,   2000,   4000,   8000,   16000,  32000,
+				    64000,  128000, 256000, 512000, 1024000 };
+#define BURST_N ((int)(sizeof burst_gap_ms / sizeof burst_gap_ms[0]))
+
+static void announce_burst(int first_ms);
+
 static void handle_packet(const uint8_t *p, size_t n, const struct sockaddr_in *src,
 			  bool override_replyaddr)
 {
 	if (S.w.fd < 0 || n < 6 || memcmp(p, "SOOD", 4) || p[4] != 2 || p[5] != 'Q')
 		return;
 	char service[64] = "", tid[64] = "", raddr[64] = "", rport[16] = "";
-	bool have_tid = false;
+	bool have_tid = false, from_server = false;
 	size_t off = 6;
 	while (off < n) {
 		size_t kl = p[off++];
@@ -121,6 +142,8 @@ static void handle_packet(const uint8_t *p, size_t n, const struct sockaddr_in *
 			dst = raddr, dn = sizeof raddr;
 		else if (kl == 10 && !memcmp(k, "_replyport", 10))
 			dst = rport, dn = sizeof rport;
+		else if (kl == 8 && !memcmp(k, "tcp_port", 8))
+			from_server = true; /* another endpoint's announce, not a Core */
 		if (dst && !null && vl < dn) {
 			memcpy(dst, v, vl);
 			dst[vl] = 0;
@@ -157,6 +180,13 @@ static void handle_packet(const uint8_t *p, size_t n, const struct sockaddr_in *
 		LOGW("[sood] reply to %s:%d: %s", ip, ntohs(to.sin_port), strerror(errno));
 	else
 		LOGD("[sood] answered query from %s:%d", ip, ntohs(to.sin_port));
+
+	/* A Core is looking for us. It asks twice after its start and then never
+	 * again, and our answers get lost while our neighbour cache still holds
+	 * the address its machine had before. So keep announcing until it has
+	 * connected. It usually does before the first one is due. */
+	if (!from_server && !S.core_connected)
+		announce_burst(burst_gap_ms[0]);
 }
 
 /*
@@ -177,6 +207,10 @@ static void announce(void)
 	size_t o = put_kv(out, 6, sizeof out, "_tid", tid);
 	for (int i = 0; i < S.nkv; i++)
 		o = put_kv(out, o, sizeof out, S.keys[i], S.vals[i]);
+
+	raatflector_announce(out, o);
+	if (!S.multicast)
+		return;
 
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(SOOD_DEFAULT_PORT) };
 	inet_pton(AF_INET, SOOD_GROUP, &to.sin_addr);
@@ -207,39 +241,45 @@ static void announce(void)
 	freeifaddrs(ifa);
 }
 
-/*
- * Announce whenever an address appears (start, link up, DHCP), then again
- * with backoff (1, 3, 7, 15, 31, 63 s after) until a Core connects. One
- * packet is not enough: after a reboot with a new (random) MAC, a Core that
- * still holds the old one in its neighbour cache spends several seconds
- * probing it before it re-resolves, and every announce in that window is
- * answered into the void; the Core then waits for the next one. One-shot
- * timers only, and none once a Core is connected or the schedule ends.
- */
-static const int burst_gap_ms[] = { 1000, 2000, 4000, 8000, 16000, 32000 };
-#define BURST_N ((int)(sizeof burst_gap_ms / sizeof burst_gap_ms[0]))
-
 static void burst_cb(ltimer_t *t)
 {
 	(void)t;
 	announce();
-	if (--S.burst_left > 0)
-		loop_timer_start(&S.burst, burst_gap_ms[BURST_N - S.burst_left], 0);
+	if (S.burst_left > 0 && !S.core_connected)
+		loop_timer_start(&S.burst, burst_gap_ms[BURST_N - S.burst_left--], 0);
 }
 
-static void announce_burst(void)
+/* Start a round, the first announce after first_ms (0: now). A round that is
+ * already running starts over. */
+static void announce_burst(int first_ms)
 {
-	announce();
+	if (!S.multicast && !raatflector_active())
+		return;
 	S.burst_left = BURST_N;
-	loop_timer_start(&S.burst, burst_gap_ms[0], 0);
+	if (first_ms > 0)
+		loop_timer_start(&S.burst, first_ms, 0);
+	else
+		burst_cb(&S.burst);
 }
 
-void sood_core_connected(void)
+void sood_core_connected(bool connected)
 {
-	if (S.multicast && loop_timer_active(&S.burst)) {
+	if (S.w.fd < 0 || S.core_connected == connected)
+		return;
+	S.core_connected = connected;
+	if (!connected) {
+		LOGI("[sood] no Core is connected any more, announcing until one is");
+		announce_burst(0);
+	} else if (loop_timer_active(&S.burst)) {
 		loop_timer_stop(&S.burst);
 		LOGD("[sood] a Core is connected, announcing stopped");
 	}
+}
+
+void sood_link_up(void)
+{
+	if (S.w.fd >= 0 && !S.core_connected)
+		announce_burst(0);
 }
 
 static void sood_io(io_watch_t *w, uint32_t ev)
@@ -264,27 +304,16 @@ void sood_inject_query(const uint8_t *pkt, size_t len, const struct sockaddr_in 
 	handle_packet(pkt, len, core_addr, override_replyaddr);
 }
 
-void sood_announce_unicast(const struct sockaddr_in *core_addr)
+void sood_send_unicast(const uint8_t *pkt, size_t len, struct in_addr core)
 {
-	if (S.w.fd < 0 || !core_addr)
-		return;
-	uint8_t out[1400];
-	char tid[37];
-	guid_new(tid);
-	seen_tid(tid);
-	memcpy(out, "SOOD\x02Q", 6);
-	size_t o = put_kv(out, 6, sizeof out, "_tid", tid);
-	for (int i = 0; i < S.nkv; i++)
-		o = put_kv(out, o, sizeof out, S.keys[i], S.vals[i]);
-	struct sockaddr_in to = *core_addr;
-	if (to.sin_port == 0)
-		to.sin_port = htons(SOOD_DEFAULT_PORT);
+	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(SOOD_DEFAULT_PORT),
+				  .sin_addr = core };
 	char ip[INET_ADDRSTRLEN];
-	inet_ntop(AF_INET, &to.sin_addr, ip, sizeof ip);
-	if (sendto(S.w.fd, out, o, 0, (struct sockaddr *)&to, sizeof to) < 0)
-		LOGW("[sood] unicast announce to %s:%d: %s", ip, ntohs(to.sin_port), strerror(errno));
+	inet_ntop(AF_INET, &core, ip, sizeof ip);
+	if (sendto(S.w.fd, pkt, len, 0, (struct sockaddr *)&to, sizeof to) < 0)
+		LOGW("[sood] unicast announce to %s: %s", ip, strerror(errno));
 	else
-		LOGI("[sood] unicast announced to %s:%d", ip, ntohs(to.sin_port));
+		LOGI("[sood] announced to %s", ip);
 }
 
 static void netlink_io(io_watch_t *w, uint32_t ev)
@@ -296,7 +325,7 @@ static void netlink_io(io_watch_t *w, uint32_t ev)
 		changed = true;
 	if (changed) {
 		join_all();
-		announce_burst();
+		announce_burst(0); /* even with a Core: our address may be new to it */
 	}
 }
 
@@ -321,6 +350,7 @@ int sood_start(const char *bind_addr, int port, bool join_multicast, const struc
 	S.port = sock_local_port(fd);
 	loop_io_add(&S.w, fd, EPOLLIN, sood_io, NULL);
 	S.multicast = join_multicast;
+	loop_timer_init(&S.burst, burst_cb, NULL);
 	if (join_multicast) {
 		join_all();
 		int nl = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
@@ -336,16 +366,15 @@ int sood_start(const char *bind_addr, int port, bool join_multicast, const struc
 		unsigned char off = 0;
 		setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &off, sizeof off);
 		setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
-		loop_timer_init(&S.burst, burst_cb, NULL);
-		announce_burst();
 	}
+	announce_burst(0);
 	return 0;
 }
 
 void sood_stop(void)
 {
 	int fd = S.w.fd, nl = S.nlw.fd;
-	if (S.multicast)
+	if (fd >= 0)
 		loop_timer_stop(&S.burst);
 	loop_io_del(&S.w);
 	loop_io_del(&S.nlw);
